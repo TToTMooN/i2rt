@@ -168,7 +168,76 @@ def get_yam_robot(
             gripper_limits=sim_gripper_limits,
         )
 
-    # --- Real hardware path ---------------------------------------------------
+    # --- Backend selection ---------------------------------------------------
+    from i2rt.rt import get_backend
+
+    backend = get_backend()
+    logging.info(f"get_yam_robot: selected backend={backend}")
+
+    if backend == "cpp":
+        return _get_yam_robot_cpp(
+            channel=channel,
+            motor_list=motor_list,
+            motor_offsets=motor_offsets,
+            directions=directions,
+            hw=hw,
+            model_path=model_path,
+            joint_limits=joint_limits,
+            kp=kp,
+            kd=kd,
+            with_gripper=with_gripper,
+            gripper_limits=gripper_limits,
+            gripper_needs_cal=gripper_needs_cal,
+            gripper_type=gripper_type,
+            zero_gravity_mode=zero_gravity_mode,
+            joint_state_saver_factory=joint_state_saver_factory,
+            set_realtime_and_pin_callback=set_realtime_and_pin_callback,
+        )
+
+    # --- Legacy Python hardware path -----------------------------------------
+    return _get_yam_robot_python(
+        channel=channel,
+        motor_list=motor_list,
+        motor_offsets=motor_offsets,
+        directions=directions,
+        hw=hw,
+        model_path=model_path,
+        joint_limits=joint_limits,
+        kp=kp,
+        kd=kd,
+        with_gripper=with_gripper,
+        with_teaching_handle=with_teaching_handle,
+        gripper_limits=gripper_limits,
+        gripper_needs_cal=gripper_needs_cal,
+        gripper_type=gripper_type,
+        zero_gravity_mode=zero_gravity_mode,
+        joint_state_saver_factory=joint_state_saver_factory,
+        set_realtime_and_pin_callback=set_realtime_and_pin_callback,
+    )
+
+
+def _get_yam_robot_python(
+    *,
+    channel: str,
+    motor_list: list,
+    motor_offsets: list,
+    directions: list,
+    hw: "_ArmHWConfig",
+    model_path: str,
+    joint_limits: np.ndarray,
+    kp: np.ndarray,
+    kd: np.ndarray,
+    with_gripper: bool,
+    with_teaching_handle: bool,
+    gripper_limits: Optional[np.ndarray],
+    gripper_needs_cal: bool,
+    gripper_type: GripperType,
+    zero_gravity_mode: bool,
+    joint_state_saver_factory: Optional[Callable[[], Any]],
+    set_realtime_and_pin_callback: Optional[Callable[[int], None]],
+) -> "MotorChainRobot":
+    """Legacy Python backend — uses DMChainCanInterface + Python control loop."""
+    logging.info("get_yam_robot: using PYTHON backend (legacy)")
 
     # First pass: read current positions to compute wrap-around offsets.
     motor_chain = DMChainCanInterface(
@@ -232,6 +301,116 @@ def get_yam_robot(
             limit_gripper_force=50.0,
         )
     return get_robot()
+
+
+def _get_yam_robot_cpp(
+    *,
+    channel: str,
+    motor_list: list,
+    motor_offsets: list,
+    directions: list,
+    hw: "_ArmHWConfig",
+    model_path: str,
+    joint_limits: np.ndarray,
+    kp: np.ndarray,
+    kd: np.ndarray,
+    with_gripper: bool,
+    gripper_limits: Optional[np.ndarray],
+    gripper_needs_cal: bool,
+    gripper_type: GripperType,
+    zero_gravity_mode: bool,
+    joint_state_saver_factory: Optional[Callable[[], Any]],
+    set_realtime_and_pin_callback: Optional[Callable[[int], None]],
+) -> "MotorChainRobot":
+    """C++ backend — uses CppMotorChainBackend with the C++ real-time runtime."""
+    from i2rt.rt import native_version
+    from i2rt.rt.api import CppMotorChainBackend
+
+    logging.info("get_yam_robot: using CPP backend (i2rt_rt %s)", native_version())
+
+    is_sim = channel in ("sim", "simulated")
+
+    # For real hardware, do a first-pass offset detection (same as Python backend).
+    if not is_sim:
+        logging.info("C++ backend: first-pass offset detection on %s", channel)
+        probe = CppMotorChainBackend(
+            motor_list=motor_list,
+            motor_offset=np.array(motor_offsets),
+            motor_direction=np.array(directions, dtype=float),
+            channel=channel,
+            start_thread=True,
+            motor_chain_name="yam_probe",
+            runtime_config={"servo_hz": 50.0, "gravity_enabled": False, "stale_command_timeout_s": 5.0},
+        )
+        time.sleep(0.2)
+        states = probe.read_states()
+        logging.info("C++ probe positions: %s", [f"{s.pos:.3f}" for s in states])
+        for idx, state in enumerate(states):
+            if state.pos < -np.pi:
+                motor_offsets[idx] -= 2 * np.pi
+            elif state.pos > np.pi:
+                motor_offsets[idx] += 2 * np.pi
+        probe.close()
+        time.sleep(0.3)
+
+    motor_chain = CppMotorChainBackend(
+        motor_list=motor_list,
+        motor_offset=np.array(motor_offsets),
+        motor_direction=np.array(directions, dtype=float),
+        channel=channel,
+        start_thread=True,
+        motor_chain_name="yam_cpp",
+        model_xml_path=model_path,
+        runtime_config={
+            "servo_hz": 250.0,
+            "gravity_enabled": True,
+            "gravity_scale": hw.gravity_comp_factor,
+            "torque_clip": 28.0,
+            "enforce_joint_limits": True,
+            "stale_command_timeout_s": 2.0,
+        },
+        joint_limits=joint_limits,
+    )
+
+    # With C++ backend:
+    # - Gravity comp handled by C++ runtime (use_gravity_comp=False).
+    # - Joint limits enforced by C++ runtime (joint_limits=None skips Python check).
+    # - xml_path=None avoids loading MuJoCoKDL (not needed, C++ has its own).
+    # - xml_path stored on robot after construction for ViserControlInterface.
+    get_robot = partial(
+        MotorChainRobot,
+        motor_chain=motor_chain,
+        xml_path=None,
+        use_gravity_comp=False,
+        gravity_comp_factor=0.0,
+        joint_limits=None,
+        kp=kp,
+        kd=kd,
+        zero_gravity_mode=zero_gravity_mode,
+        joint_state_saver_factory=joint_state_saver_factory,
+        set_realtime_and_pin_callback=set_realtime_and_pin_callback,
+    )
+
+    if with_gripper:
+        # For sim, skip gripper auto-calibration and use default limits.
+        cpp_gripper_limits = gripper_limits
+        if cpp_gripper_limits is None and is_sim:
+            cpp_gripper_limits = np.array([0.0, 1.0])
+        robot = get_robot(
+            gripper_index=6,
+            gripper_limits=cpp_gripper_limits,
+            enable_gripper_calibration=False if is_sim else gripper_needs_cal,
+            gripper_type=gripper_type,
+            limit_gripper_force=50.0,
+        )
+    else:
+        robot = get_robot()
+
+    # Store the model path for visualization (ViserControlInterface needs it).
+    # xml_path=None was passed to MotorChainRobot to skip MuJoCoKDL loading,
+    # but the viewer needs the path to render meshes.
+    robot.xml_path = model_path
+    return robot
 
 
 if __name__ == "__main__":

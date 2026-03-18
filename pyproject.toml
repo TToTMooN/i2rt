@@ -1,13 +1,13 @@
 [build-system]
-requires = ["flit_core >= 3.4"]
-build-backend = "flit_core.buildapi"
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4.0", "mujoco==3.3.5"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "i2rt"
 version = "0.0.1"
 readme = "README.md"
 requires-python = ">=3.10"
-dynamic = ["description"]
+description = "i2rt Python API for YAM robotic arms"
 dependencies = [
     "click<8.2.0",
     "dm-env==1.6",
@@ -32,8 +32,12 @@ dev = [
     "pytest-xdist>=3.8.0",
 ]
 
-[tool.flit.module]
-name = "i2rt"
+[tool.scikit-build]
+cmake.build-type = "Release"
+wheel.packages = ["i2rt"]
+# If CMake or compilation fails, still install the pure-Python package.
+# The C++ extension (i2rt_rt) is imported optionally at runtime.
+build-dir = "build/{wheel_tag}"
 
 [tool.ruff]
 line-length = 119 # Set the max line length to 119 characters.

@@ -222,9 +222,11 @@ class MotorChainRobot(Robot):
         """Check if the self._joint_state is in the joint limits.
         If violated, raise an error.
         """
-        if self._joint_state is None or self._joint_limits is None:
+        if self._joint_limits is None:
+            return  # No limits configured — skip check (e.g. C++ backend handles limits internally)
+        if self._joint_state is None:
             raise RuntimeError(
-                f"{self}: Joint limits:{self._joint_limits} or joint state:{self._joint_state} are not set."
+                f"{self}: Joint state is not set."
             )
 
         current_pos = self._joint_state.pos
@@ -272,7 +274,7 @@ class MotorChainRobot(Robot):
             "joint_limits": self._joint_limits,
             "gripper_limits": self._gripper_limits,
             "gravity_comp_factor": self.gravity_comp_factor,
-            "limit_gripper_effort": self._limit_gripper_force,
+            "limit_gripper_effort": getattr(self, "_limit_gripper_force", -1),
             "gripper_index": self._gripper_index,
         }
 

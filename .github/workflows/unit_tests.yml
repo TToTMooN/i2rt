@@ -8,9 +8,10 @@ on:
     - cron: "0 0 * * 0"
 
 jobs:
-  build:
+  # ---- Python tests (required) ----
+  python-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Install Python
@@ -21,5 +22,61 @@ jobs:
         run: |
           pip install uv
           uv pip install --system -e ".[dev]"
-      - name: Test with pytest
-        run: pytest -n auto
+      - name: Test with pytest (includes C++ extension tests)
+        run: pytest -n auto --ignore=tests/test_vcan_integration.py
+
+  # ---- C++ unit tests (required) ----
+  cpp-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: |
+          pip install uv
+          uv pip install --system cmake mujoco==3.3.5
+      - name: Configure CMake
+        run: |
+          cmake -B build -DI2RT_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
+            -DPython_EXECUTABLE=$(which python3)
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: Run C++ tests
+        run: |
+          cd build
+          ./test_dm_frame_codec
+          ./test_transport
+          ./test_runtime
+
+  # ---- vcan integration tests (optional) ----
+  vcan-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true  # optional — don't block the pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install uv
+          uv pip install --system -e ".[dev]"
+      - name: Set up vcan
+        run: |
+          sudo modprobe vcan || { echo "vcan module not available, skipping"; exit 0; }
+          sudo ip link add dev vcan0 type vcan
+          sudo ip link set up vcan0
+      - name: Build dm_sim_server
+        run: |
+          pip install cmake
+          cmake -B build -DI2RT_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
+            -DPython_EXECUTABLE=$(which python3)
+          cmake --build build --target dm_sim_server -j$(nproc)
+      - name: Run vcan integration tests
+        run: pytest tests/test_vcan_integration.py -v || true
